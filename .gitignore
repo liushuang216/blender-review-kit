@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+.ruff_cache/
+*.blend*
+.DS_Store

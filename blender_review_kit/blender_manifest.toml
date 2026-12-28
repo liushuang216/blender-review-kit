@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+id = "blender_review_kit"
+version = "0.1.0"
+name = "Blender Review Kit"
+tagline = "Draw animation notes and track revisions with agents"
+maintainer = "liushuang216"
+type = "add-on"
+website = "https://github.com/liushuang216/blender-review-kit"
+tags = ["Animation", "3D View"]
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Save review media, session messages and recovery copies"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", ".*", "*.pyc"]

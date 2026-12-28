@@ -1,0 +1,4 @@
+interface:
+  display_name: "Blender Review"
+  short_description: "Handle Blender review notes and submit animation revisions"
+  default_prompt: "Use $blender-review to inspect the current Blender project and handle its open review notes."
