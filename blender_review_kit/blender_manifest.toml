@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "blender_review_kit"
-version = "0.1.0"
+version = "0.2.0"
 name = "Blender Review Kit"
 tagline = "Draw animation notes and track revisions with agents"
 maintainer = "liushuang216"

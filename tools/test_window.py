@@ -1,5 +1,6 @@
 """Build, install and exercise a real Blender window in a temporary profile."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -7,16 +8,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-repo = Path(__file__).resolve().parents[1]
-blender = (
-    os.environ.get("BLENDER")
-    or shutil.which("blender")
-    or "/Applications/Blender.app/Contents/MacOS/Blender"
-)
-dist = repo / "dist"
-dist.mkdir(exist_ok=True)
-pkg = dist / "blender_review_kit-0.1.0.zip"
-with tempfile.TemporaryDirectory() as temp:
+from build_support import BLENDER as blender
+from build_support import DIST as dist
+from build_support import EXTENSION as pkg
+from build_support import ROOT as repo
+from build_support import build
+
+
+def run_all():
+    with tempfile.TemporaryDirectory() as temp:
+        exercise_profile(temp)
+
+
+def exercise_profile(temp):
     d = Path(temp).resolve()
     for sub in ("config", "extensions", "resources"):
         (d / sub).mkdir()
@@ -38,25 +42,16 @@ with tempfile.TemporaryDirectory() as temp:
             env=env,
             cwd=repo,
             timeout=120,
-            check=True,
+            check=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
         )
-        print(p.stdout[:1600], flush=True)
+        print("\n".join(x[:280] for x in p.stdout.splitlines()[-50:]), flush=True)
+        p.check_returncode()
         return p.stdout
 
-    run(
-        "-b",
-        "--factory-startup",
-        "--command",
-        "extension",
-        "build",
-        "--source-dir",
-        "blender_review_kit",
-        "--output-filepath",
-        str(pkg),
-    )
+    build(run)
     run("-b", "--command", "extension", "install-file", "-r", "user_default", "--enable", str(pkg))
     run(
         "-b",
@@ -92,24 +87,89 @@ with tempfile.TemporaryDirectory() as temp:
         "--python",
         "tests/window.py",
     )
-    for preview in ("preview.png", "compare.png", "create.png", "trail.png"):
+    for preview in (
+        "preview.png",
+        "compare.png",
+        "create.png",
+        "trail.png",
+        "still.png",
+        "long.png",
+        "review-image.png",
+    ):
         if (d / preview).is_file():
             shutil.copyfile(d / preview, dist / preview)
     assert "WINDOW_OK" in out and "Traceback" not in out
     closed = (d / "project").read_text()
-    offline = run(
+
+    def offline(op, source=False, **data):
+        extra = ["--addon", str(repo / "blender_review_kit")] if source else []
+        startup = ["--factory-startup"] if source else []
+        result = run(
+            "-b",
+            *startup,
+            "--disable-autoexec",
+            "--python-exit-code",
+            "1",
+            "--python",
+            "skills/blender-review/scripts/review.py",
+            "--",
+            "--closed",
+            closed,
+            *extra,
+            op,
+            json.dumps(data),
+        )
+        response = json.loads(
+            next(
+                x[len("REVIEW_RESULT ") :]
+                for x in result.splitlines()
+                if x.startswith("REVIEW_RESULT ")
+            )
+        )
+        assert response["ok"] and "Traceback" not in result
+        return response["result"]
+
+    snap = offline("list")
+    assert (
+        snap["notes"][0]["status"] == "open"
+        and snap["notes"][0]["replies"][-1]["author"] == "human"
+    )
+    check = dict(object="Cube", frames=[14, 15, 24, 42, 43])
+    before = offline("inspect", **check)
+    assert abs(before["samples"][2]["location"][0] - 0.8) < 1e-5
+    res = offline(
+        "apply",
+        project=snap["project"],
+        rev=snap["rev"],
+        id=1,
+        message="减小位移",
+        targets=[
+            dict(
+                object="Cube",
+                fingerprint=before["fingerprint"],
+                keys=[dict(frame=24, channel="location", axis=0, value=0.55)],
+            )
+        ],
+    )
+    assert res["saved"] == closed and res["note"]["status"] == "review"
+    after = offline("inspect", source=True, **check)
+    assert abs(after["samples"][2]["location"][0] - 0.55) < 1e-5
+    for idx in (0, 1, 3, 4):
+        assert before["samples"][idx] == after["samples"][idx]
+    note = offline("get", id=1)
+    assert note["status"] == "review" and note["snapshot"] == snap["notes"][0]["snapshot"]
+    assert len(note["replies"]) == len(snap["notes"][0]["replies"]) + 1
+    run(
         "-b",
+        "--factory-startup",
         "--disable-autoexec",
+        closed,
         "--python-exit-code",
         "1",
-        "--python",
-        "skills/blender-review/scripts/review.py",
-        "--",
-        "--closed",
-        closed,
-        "list",
+        "--python-expr",
+        "import bpy; assert bpy.context.workspace.name=='Director workspace'; print('WORKSPACE_OK')",
     )
-    assert 'REVIEW_RESULT {"ok": true' in offline and '"status": "review"' in offline
+    print("OFFLINE_EDIT_OK", flush=True)
     run("-b", "--factory-startup", "--python-exit-code", "1", "--python", "tools/demo.py")
     example = d / "Little-Hop.blend"
     shutil.copyfile(dist / example.name, example)
@@ -124,9 +184,10 @@ with tempfile.TemporaryDirectory() as temp:
         "--python",
         "tests/demo_window.py",
     )
+    for name in ["demo.png", "reviewed.png", "original.png"]:
+        if (d / name).exists():
+            shutil.copyfile(d / name, dist / name)
     assert "DEMO_OK" in result and "Traceback" not in result
-    for name in ["demo.png", "reviewed.png"]:
-        shutil.copyfile(d / name, dist / name)
 
     if sys.platform == "darwin":
         # Exercise the double-click launcher in a disposable checkout.
@@ -149,3 +210,7 @@ with tempfile.TemporaryDirectory() as temp:
         )
         print(trial.stdout)
         assert "LAUNCHER_OK" in trial.stdout and "Traceback" not in trial.stderr
+
+
+if __name__ == "__main__":
+    run_all()

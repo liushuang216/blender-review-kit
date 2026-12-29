@@ -19,8 +19,13 @@ def show():
         window = next(r for r in area.regions if r.type == "WINDOW")
         with ctx.temp_override(area=area, region=window):
             bpy.ops.brk.action(cmd="toggle")
-            if kit.api.list_notes():
-                kit.api.focus(kit.api.list_notes()[0]["id"])
+            notes = [
+                n
+                for n in kit.api.list_notes()
+                if n["scene"] == ctx.scene.name and n["status"] != "archived"
+            ]
+            if notes:
+                kit.api.focus(notes[0]["id"])
     return None
 
 

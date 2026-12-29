@@ -10,15 +10,17 @@ Use the bundled `scripts/review.py` with Python 3.9+ from this Skill folder. Not
 ## Locate the working scene
 
 1. Run `python3 scripts/review.py sessions`. Check the absolute blend path and write permission. Use `--session ID` before the command when several sessions exist. Never pick by recency alone.
-2. Run `python3 scripts/review.py list`. Identify the project, scene, rev and note IDs. For a missing session use [other connections](references/connections.md). A missing session does not prove the file is closed.
-3. For an audit or discussion, stop after reporting evidence. For authorized edits, work through open notes. A reply requesting an opinion calls for analysis. Leave accepted notes alone. Preserve explicit locks or decisions from the project, including camera, timing and contact constraints.
+2. Run `python3 scripts/review.py --session ID summary`. Match the project ID, revision, scene and requested note IDs. Keep using the same session ID for every call. Examples below omit it for a single live session. If the artist pasted a handoff, check its revision against the current version. Reconcile new messages and changed scope before acting.
+3. Fetch full details with `python3 scripts/review.py get '{"id":1}'`. Use the actual note ID. On an older version use `list` for the whole document. A missing session does not prove the file is closed. See [other connections](references/connections.md).
+4. For an audit or discussion, report evidence and stop. For authorized edits, work on open notes in scope. Preserve explicit decisions about the camera, timing and contact. Leave accepted and archived notes alone.
 
 ## Understand the request
 
 - A range includes both endpoints. Focus can be fractional. Check lead-in and recovery outside that range. For example, a visibility issue may come from the prior landing. Respect whether the director requested blocking, camera, timing or compositing.
-- Ink uses normalized coordinates from the lower left of the saved 3D region, with the view at focus. Inspect associated frames and attachments as needed. Resolve refs[].path under media_root/media only (the path already starts with media/). Never follow links outside it. Times are seconds, end 0 means clip end. Report unavailable media or uncertain mappings.
-- `python3 scripts/review.py objects` lists current scene targets. Inspect the named object and optional pose bone. Get numeric evidence and use an available preview or trusted rendering workflow for visual claims. Avoid moving the playhead while the artist is playing or editing.
-- If an authorized edit needs multiple targets, a complex rig, a different scope or visual checks the local interface cannot supply, use the project's trusted workflow or [Python API via MCP](references/connections.md) when available. Otherwise explain the outstanding work. Do not bypass write restrictions.
+- Read the entire thread. An optional `snapshot` is the artist's annotated still at `snapshot_frame`. It predates later edits. Ink uses normalized coordinates from the lower left of the full 3D region. The still is already cropped and includes the visible ink.
+- Resolve `snapshot` and each `refs[].path` relative to `media_root` from summary or list. They already start with `media/`. Check path containment and avoid symbolic links. Reference start and end use seconds, end 0 means clip end. The same video can appear with different excerpts. Inspect the specified segment. Report unavailable media or uncertain mappings.
+- `python3 scripts/review.py objects` lists current scene targets. `python3 scripts/review.py bones '{"object":"Rig"}'` lists the pose bones of an armature. `inspect` returns local transform samples, the rotation mode, a fingerprint and an optional restriction. It leaves the playhead alone. World-space contact and rendered appearance require visual or evaluated checks.
+- For a complex rig, a different scope or visual checks the local interface cannot supply, use the project's trusted workflow or [Python API via MCP](references/connections.md) when available. Otherwise explain the outstanding work. Do not bypass write restrictions.
 
 ## One structured edit
 
@@ -42,10 +44,12 @@ For the approved change to demo note 1, build a request from the current list an
 }
 ```
 
-Run `python3 scripts/review.py apply @request.json`. One target per apply. Set optional `bone` identically in inspect and apply. Channels use local Blender properties, zero-based XYZ, Euler radians or quaternion WXYZ matching the inspected mode. Apply supports 1–500 scalar keys. Include the neighboring poses necessary for continuity. The plugin can insert protective samples one frame beyond an unbounded edge and restricts requested keys to the noted range. Interpolation may still change between keys.
+Run `python3 scripts/review.py apply @request.json`. Use the same optional `bone` in inspect and apply. Supported local channels are `location`, `scale`, `rotation_euler` in radians, and `rotation_quaternion` in WXYZ order. Use zero-based axes and match the rotation mode. Include the neighboring poses necessary for continuity. The plugin can insert protective samples one frame beyond an unbounded edge and restricts requested keys to the noted range. Interpolation may still change between keys.
+
+For coordinated changes on version 0.2+, inspect every affected target at the same playhead position. Send one apply with `project`, `rev`, `id`, `message` and a `targets` array. Each entry contains `object`, optional `bone`, its own `fingerprint` and `keys` in the format above. Merge keys per unique object and bone. Limit the entire operation to 32 targets and 500 scalar keys. Respect any object or bone already bound to the note. Request a scope change from the artist if necessary. A successful group advances the note once.
 
 ## Finish
 
-- Apply saves the current scene (including unsaved artist edits), adds a reply and marks it for human review. Confirm by reading list and re-inspecting affected frames and neighbors. No second submit is needed. Report specific limits of visual verification.
+- Apply saves the current file (including unsaved artist edits), adds a reply and marks it for human review. Confirm with get and re-inspect affected frames and neighbors. Inspect any reported guard keys and warnings. No second submit is needed. Report specific limits of visual verification.
 - For other authorized changes use `submit` after verification. For a question or partial issue use `reply`. Both take `{"project":"…","rev":6,"id":1,"message":"…"}` and save the file. Only the reviewer closes or reopens notes.
 - Re-read before the next change. On timeout, changed revision or fingerprint, inspect the scene and log before deciding whether any change is still needed. Never blindly replay an edit. Keep one writer per project and leave the recovery files intact.

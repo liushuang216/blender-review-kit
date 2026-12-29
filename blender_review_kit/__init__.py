@@ -17,22 +17,35 @@ def reset(_dummy):
 
 @persistent
 def pre(_dummy):
-    store.before_save()
-
-
-@persistent
-def post(_dummy):
+    ui.loop_range(False)
     try:
-        store.after_save()
+        store.before_save()
     except Exception as exc:
         bridge.warning = str(exc)
         print("Blender Review Kit:", exc)
+
+
+@persistent
+def resume_loop(_dummy):
+    ui.loop_range(True)
+
+
+@persistent
+def post(filepath):
+    try:
+        store.after_save(filepath)
+    except Exception as exc:
+        bridge.warning = str(exc)
+        print("Blender Review Kit:", exc)
+    finally:
+        resume_loop(filepath)
 
 
 hooks = (
     (bpy.app.handlers.load_post, reset),
     (bpy.app.handlers.save_pre, pre),
     (bpy.app.handlers.save_post, post),
+    (bpy.app.handlers.save_post_fail, resume_loop),
 )
 
 

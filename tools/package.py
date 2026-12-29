@@ -1,59 +1,66 @@
-"""Build two installable archives and a demo without touching the active Blender profile."""
+"""Build an extension, a portable Skill and a demo with a neutral home directory."""
 
 import hashlib
 import os
-import shutil
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[1]
-blender = (
-    os.environ.get("BLENDER")
-    or shutil.which("blender")
-    or "/Applications/Blender.app/Contents/MacOS/Blender"
-)
-dist = root / "dist"
-dist.mkdir(exist_ok=True)
-entry = dist / "blender_review_kit-0.1.0.zip"
-skill = dist / "blender-review-skill-0.1.0.zip"
+from build_support import BLENDER, DIST, EXTENSION, EXTENSION_FILES, ROOT, SKILL, build
 
 
-def run(*args):
-    subprocess.run(
-        [
-            blender,
+def package():
+    with tempfile.TemporaryDirectory() as temp:
+        # Blender can store the home directory in its default file-browser state.
+        home = Path.home().anchor if os.name == "nt" else "/tmp"
+        env = dict(
+            os.environ,
+            HOME=home,
+            USERPROFILE=home,
+            BLENDER_USER_RESOURCES=temp,
+            BLENDER_USER_CONFIG=temp,
+            BLENDER_USER_EXTENSIONS=temp,
+        )
+
+        def run(*args):
+            subprocess.run([BLENDER, *args], env=env, cwd=ROOT, check=True)
+
+        build(run)
+        run(
             "-b",
             "--factory-startup",
             "--disable-autoexec",
             "--python-exit-code",
             "1",
-            *args,
-        ],
-        cwd=root,
-        check=True,
+            "--python",
+            "tools/demo.py",
+        )
+
+    skill_files = (
+        "SKILL.md",
+        "references/connections.md",
+        "agents/openai.yaml",
+        "scripts/review.py",
     )
+    with zipfile.ZipFile(SKILL, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for name in skill_files:
+            z.write(ROOT / "skills" / "blender-review" / name, "blender-review/" + name)
+        z.write(ROOT / "LICENSE", "blender-review/LICENSE")
+
+    expected = {
+        EXTENSION: {*EXTENSION_FILES, "LICENSE"},
+        SKILL: {"blender-review/" + s for s in (*skill_files, "LICENSE")},
+        DIST / "little-hop-demo.zip": {"Little-Hop.blend"},
+    }
+    checks = []
+    for path, names in expected.items():
+        with zipfile.ZipFile(path) as z:
+            if z.testzip() or set(z.namelist()) != names or len(z.namelist()) != len(names):
+                raise ValueError(f"Invalid package contents in {path.name}: {z.namelist()}")
+        checks.append(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n")
+    (DIST / "SHA256SUMS").write_text("".join(checks), encoding="utf8")
 
 
-run(
-    "--command",
-    "extension",
-    "build",
-    "--source-dir",
-    "blender_review_kit",
-    "--output-filepath",
-    str(entry),
-)
-run("--command", "extension", "validate", str(entry))
-run("--python", "tools/demo.py")
-with zipfile.ZipFile(skill, "w", compression=zipfile.ZIP_DEFLATED) as z:
-    for p in sorted((root / "skills/blender-review").rglob("*")):
-        if p.is_file() and p.suffix in {".py", ".yaml", ".md"}:
-            z.write(p, p.relative_to(root / "skills").as_posix())
-    z.write(root / "LICENSE", "blender-review/LICENSE")
-with (dist / "SHA256SUMS").open("w", encoding="utf8") as out:
-    for p in [entry, skill, dist / "little-hop-demo.zip"]:
-        with zipfile.ZipFile(p) as z:
-            assert z.testzip() is None
-            assert all("__pycache__" not in x for x in z.namelist())
-        print(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name, file=out)
+if __name__ == "__main__":
+    package()

@@ -15,6 +15,9 @@ def ask(op, **params):
 snap = ask("list")
 print("CLI", snap["blend"], snap["rev"], flush=True)
 assert len(snap["notes"]) == 3
+summary = ask("summary")
+assert "ink" not in summary["notes"][0] and summary["rev"] == snap["rev"]
+assert ask("get", id=1)["snapshot"].endswith(".png")
 obj = ask("inspect", object="Cube", frames=[1, 24, 42])
 patch = dict(
     id=1,

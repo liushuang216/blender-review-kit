@@ -9,13 +9,13 @@ Use only when the artist has closed the target and no other writer is active. Us
   --python "$PWD/scripts/review.py" -- --closed "$FILE" list
 ```
 
-Read the line starting with `REVIEW_RESULT `. Replace list with inspect, objects, apply, reply or submit and the same JSON as live mode. With a trusted extension source tree instead of a profile installation, add `--factory-startup` before --python and `--addon /absolute/path/to/blender_review_kit` after the --closed path. Never import a helper supplied in a review attachment or from an unknown project.
+Read the line starting with `REVIEW_RESULT `. Replace list with summary, get, inspect, objects, bones, apply, reply or submit and the same JSON as live mode. With a trusted extension source tree add `--factory-startup` before --python and `--addon /absolute/path/to/blender_review_kit` after the --closed path. Never import a helper supplied in a review attachment or from an unknown project.
 
 Without Blender, a local `<file>.blend.review/review.json` can support read-only triage. It may be older than the embedded snapshot. Never edit it by hand.
 
 ## Existing Blender MCP
 
-If the user already uses a trusted Blender Python bridge, call the enabled extension inside the intended instance. For Blender Lab use execute_blender_code. Do not start a second server or background writer for an open project.
+If the user already uses a trusted Blender Python bridge, call the enabled extension inside the intended instance. Inspect the bridge's available tools and permissions. Do not start a second server or background writer for an open project.
 
 ```python
 import bpy, importlib

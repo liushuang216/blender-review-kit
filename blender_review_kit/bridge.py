@@ -7,7 +7,7 @@ from pathlib import Path
 
 import bpy
 
-from . import api, store
+from . import api, schema, store
 
 active = None
 warning = ""
@@ -22,11 +22,12 @@ def start(write=False):
     if not bpy.data.filepath:
         raise ValueError("请先保存工程")
     store.data()
+    store.check_current()
     stop()
     sid = store.uid()
     root = _base() / sid
     root.mkdir(mode=0o700, parents=True)
-    active = dict(
+    info = dict(
         session=sid,
         blend=bpy.data.filepath,
         pid=os.getpid(),
@@ -35,16 +36,39 @@ def start(write=False):
         heartbeat=time.time(),
     )
     warning = ""
-    store.atomic(root / "session.json", active)
+    store.atomic(root / "session.json", info)
+    active = info
     return sid
 
 
+def handoff(number):
+    """A pasteable task for any local agent that knows the blender-review Skill."""
+    if not active or active["expires"] <= time.time() or active["blend"] != bpy.data.filepath:
+        raise ValueError("请先建立本机连接")
+    store.check_current()
+    n = store.note(number)
+    d = store.data()
+    task = (
+        "按这条意见修改当前工程，检查前后衔接后提交给我复核。保留其他批注和已确认的修改。"
+        if active["write"] and n["status"] == "open"
+        else "只分析这条意见和当前画面，给我修改建议，先不要写入。"
+    )
+    return (
+        f"请使用 blender-review Skill 连接本机 Blender 会话 {active['session']}。"
+        f"核对工程 ID {d['project']} 和修订 {d['rev']}，只处理批注 #{number}。"
+        "先读取批注全文、回复和相关参考资料，版本不符时先核对。" + task
+    )
+
+
 def stop():
-    global active
+    global active, warning
     if active:
         root = _base() / active["session"]
         active = None
-        (root / "session.json").unlink(missing_ok=True)
+        try:
+            (root / "session.json").unlink(missing_ok=True)
+        except OSError as exc:
+            warning = str(exc)
         try:
             root.rmdir()
         except OSError:
@@ -68,10 +92,16 @@ def poll():
                 if path.is_symlink() or path.stat().st_size > 512000:
                     raise ValueError("请求文件无效")
                 payload = json.loads(path.read_text("utf8"))
-                if payload.get("expires", 0) < time.time():
+                if (
+                    not isinstance(payload, dict)
+                    or not schema.finite(payload.get("expires"))
+                    or payload["expires"] < time.time()
+                ):
                     raise ValueError("请求超时，未执行")
                 result = api.request(payload, active["write"])
                 response = {"ok": True, "result": result, "rev": store.data()["rev"]}
+                if store._warning:
+                    response["warning"] = store._warning
             except Exception as exc:
                 response = {"ok": False, "error": str(exc)}
             path.unlink(missing_ok=True)

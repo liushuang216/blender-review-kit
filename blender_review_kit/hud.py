@@ -11,7 +11,7 @@ from gpu_extras.batch import batch_for_shader
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Quaternion, Vector
 
-from . import store
+from . import schema, store
 
 state = SimpleNamespace()
 BLUE = (0.28, 0.73, 1.0, 1.0)
@@ -29,12 +29,15 @@ def reset():
         page=0,
         drag=None,
         stroke=None,
+        drawing=False,
+        shot=None,
         preview=None,
         loop=None,
         zoom=False,
         notice="",
         left=True,
         trails=False,
+        trail_index=0,
     )
 
 
@@ -113,11 +116,21 @@ def same_view(ctx, v):
 
 
 def visible(ctx):
-    return [
+    return [n for n in store.data()["notes"] if matches(n, ctx)]
+
+
+def matches(n, ctx):
+    return (
         n
-        for n in store.data()["notes"]
-        if n["scene"] == ctx.scene.name and state.filter in {"all", n["status"]}
-    ]
+        and n["scene"] == ctx.scene.name
+        and (n["status"] != "archived" if state.filter == "all" else n["status"] == state.filter)
+    )
+
+
+def trails(n):
+    if not n or not n.get("trail"):
+        return []
+    return [n["trail"], *n.get("more_trails", [])]
 
 
 def geometry(ctx):
@@ -134,7 +147,7 @@ def geometry(ctx):
                     right -= r.width
     s = ctx.scene
     a, b = s.frame_start, s.frame_end
-    if state.zoom and selected():
+    if state.zoom and matches(selected(), ctx):
         n = selected()
         extra = max(8, (n["end"] - n["start"]) * 0.18)
         a, b = math.floor(n["start"] - extra), math.ceil(n["end"] + extra)
@@ -147,11 +160,13 @@ def track_x(coord, a, b, u, v):
 
 def frame_at(ctx, x):
     left, r, _, _, a, b = geometry(ctx)
+    if r <= left:
+        return ctx.scene.frame_current
     return round(track_x(x, left, r, a, b))
 
 
 def in_bar(ctx, x, y):
-    if not state.enabled or ctx.area.type != "VIEW_3D":
+    if not state.enabled or ctx.area.type != "VIEW_3D" or ctx.region.type != "WINDOW":
         return False
     left, r, b, s, _, _ = geometry(ctx)
     return r - left > 145 * s and left <= x <= r and b <= y <= b + 52 * s
@@ -238,39 +253,65 @@ def bar(ctx, g):
         width = pos(n["end"]) - x
         if n["id"] == state.selected:
             rect(x - 3 * s, y - 4 * s, width + 6 * s, 8 * s, WHITE)
+            if width > 14 * s:
+                for endpoint in (x, x + width):
+                    rect(endpoint - 2 * s, y - 5 * s, 4 * s, 10 * s, WHITE)
         rect(x - 2 * s, y - 2.4 * s, width + 4 * s, 4.8 * s, col)
         rect(pos(n["focus"]) - 1.6 * s, y - 4 * s, 3.2 * s, 8 * s, col)
     if state.drag:
-        left, right = sorted(state.drag)
-        rect(pos(left), b + 4 * s, max(2, pos(right) - pos(left)), 28 * s, (0.08, 0.51, 1, 0.53))
-        text = f"F{left:g} – F{right:g}    /    {right - left + 1:g} 帧"
+        start, end = sorted(state.drag)
+        rect(pos(start), b + 4 * s, max(2, pos(end) - pos(start)), 28 * s, (0.08, 0.51, 1, 0.53))
+        text = f"F{start:g} – F{end:g}    /    {end - start + 1:g} 帧"
     else:
         text = f"F{frame:g}    /    {len(notes)} 条批注"
     if a <= frame <= z:
         rect(pos(frame) - s, b + 3 * s, 2 * s, 29 * s, BLUE)
     label(left, b + 36 * s, text, BLUE, 12 * s)
-    if w > 510 * s:
+    text_width = blf.dimensions(0, text)[0]
+    if w > text_width + 435 * s:
         label(
-            left + 174 * s,
+            left + text_width + 25 * s,
             b + 36 * s,
-            "单击标记定位    ·    拖动选择区间    ·    Shift 新建",
+            "点标记定位    ·    拖选区间    ·    拖端点调整    ·    Shift 新建",
             MUTED,
             11 * s,
         )
-    if w > 290 * s:
-        label(r - 102 * s, b + 36 * s, f"{a}  –  {z}", WHITE, 11 * s)
+    if w > text_width + 160 * s:
+        limits = f"{a}  –  {z}"
+        label(r - blf.dimensions(0, limits)[0], b + 36 * s, limits, WHITE, 11 * s)
 
 
 def clear_media():
     p = state.preview
     state.preview = None
     if p:
-        image = bpy.data.images.get(p["image"])
+        image = preview_image(p)
         if image and image.users == 0:
             bpy.data.images.remove(image)
 
 
-def open_media(ref):
+def preview_image(p):
+    image = bpy.data.images.get(p["image"])
+    if image and image.session_uid == p["uid"]:
+        return image
+    return next((im for im in bpy.data.images if im.session_uid == p["uid"]), None)
+
+
+def clip_info(ref):
+    if not ref["video"]:
+        raise ValueError("请选择参考视频")
+    clip = bpy.data.movieclips.load(str(store.safe_media(ref["path"])), check_existing=False)
+    try:
+        fps = clip.fps or 24.0
+        length = clip.frame_duration
+        if length <= 0:
+            raise ValueError("无法读取视频时长")
+        return fps, length
+    finally:
+        bpy.data.movieclips.remove(clip)
+
+
+def open_media(ref, index=0):
     clear_media()
     path = store.safe_media(ref["path"])
     if not path.is_file():
@@ -279,13 +320,18 @@ def open_media(ref):
     try:
         if not img.size[0]:
             raise ValueError("Blender 无法解码该附件")
-        fps = 24.0
+        fps, duration = 24.0, img.frame_duration
         if ref["video"]:
-            clip = bpy.data.movieclips.load(str(path), check_existing=False)
-            fps = clip.fps or fps
-            bpy.data.movieclips.remove(clip)
+            fps, duration = clip_info(ref)
+            schema.clip_times(ref["start"], ref["end"], duration / fps)
         state.preview = dict(
-            image=img.name, ref=ref, fps=fps, duration=img.frame_duration, error=""
+            image=img.name,
+            uid=img.session_uid,
+            ref=ref,
+            index=index,
+            fps=fps,
+            duration=duration,
+            error="",
         )
     except Exception:
         bpy.data.images.remove(img)
@@ -297,14 +343,16 @@ def preview(ctx, g):
     p = state.preview
     if not p or p["error"]:
         return
-    img = bpy.data.images.get(p["image"])
+    img = preview_image(p)
     if not img:
         state.preview = None
         return
     ref = p["ref"]
     try:
         u, v = img.size
-        scale = min((r - left) * 0.32 / u, ctx.region.height * 0.40 / v)
+        scale = min(
+            (r - left) * (0.36 if p["index"] == -1 else 0.32) / u, ctx.region.height * 0.40 / v
+        )
         w, h = u * scale, v * scale
         top = ctx.region.height - 62 * s
         x, y = (left if state.left else r - w), top - h
@@ -325,16 +373,19 @@ def preview(ctx, g):
             if img.gl_load(frame=frame):
                 raise ValueError("视频解码失败")
             caption = f"REF    {t:.2f} s   ·   {start:g} – {stop:.2f} s"
-        draw_texture_2d(gpu.texture.from_image(img), (x, y), w, h)
+        draw_texture_2d(
+            gpu.texture.from_image(img), (x, y), w, h, is_scene_linear_with_rec709_srgb_target=True
+        )
         label(x, y - 18 * s, caption, WHITE, 11 * s)
     except Exception as exc:
         p["error"] = str(exc)
 
 
 def draw_trails(ctx, n, g):
-    trail = n.get("trail")
-    if not trail or not state.trails:
+    items = trails(n)
+    if not items or not state.trails:
         return
+    trail = items[state.trail_index % len(items)]
     left, _, y, s, *_ = g
     for i, (key, color, caption) in enumerate(
         [("before", INK, "修改前"), ("after", BLUE, "修改后")]
@@ -359,16 +410,22 @@ def draw():
     try:
         gpu.state.blend_set("ALPHA")
         g = geometry(ctx)
-        if g[1] - g[0] > 145 * g[3]:
-            bar(ctx, g)
         n = selected()
-        if n and ctx.scene.name == n["scene"]:
+        if matches(n, ctx):
             f = ctx.scene.frame_current + ctx.scene.frame_subframe
             if abs(f - n["focus"]) < 0.001 and same_view(ctx, n["view"]):
                 for item in n["ink"]:
                     shape(item, ctx.region.width, ctx.region.height, g[3])
-            preview(ctx, g)
+        if state.shot:
+            from . import photo
+
+            if photo.observing(ctx, n):
+                return
+        if g[1] - g[0] > 145 * g[3]:
+            bar(ctx, g)
+        if matches(n, ctx) and g[1] > g[0]:
             draw_trails(ctx, n, g)
+            preview(ctx, g)
         if state.stroke:
             shape(state.stroke, ctx.region.width, ctx.region.height, g[3])
     except Exception as e:
